@@ -1,11 +1,15 @@
+from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 from rest_framework import viewsets, status
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.inventory.models import ProductVariant, StockMovement
 from apps.shops.models import Shop
+from .numbering import next_number
 from .models import (
     Supplier, Customer, TaxRate, Discount,
     PurchaseOrder, PurchaseOrderItem,
@@ -40,12 +44,27 @@ def get_shop_or_404(request):
         )
 
 
+class ShopAccessError(APIException):
+    """Raised when the shop header is missing or the shop is not accessible."""
+    default_code = 'shop_access'
+
+    def __init__(self, detail, status_code=status.HTTP_400_BAD_REQUEST):
+        super().__init__(detail)
+        self.status_code = status_code
+
+
 class ShopScopedMixin:
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        # Resolve the shop up front so a missing/invalid X-Shop-ID returns a
+        # clean 400/404 instead of crashing later with a 500.
+        self.get_shop()
+
     def get_shop(self):
         if not hasattr(self, '_shop'):
             shop, error = get_shop_or_404(self.request)
             if error:
-                raise PermissionError('shop_required')
+                raise ShopAccessError(error.data['detail'], error.status_code)
             self._shop = shop
         return self._shop
 
@@ -228,34 +247,39 @@ class PurchaseOrderViewSet(ShopScopedMixin, viewsets.ModelViewSet):
         Mark PO as received. For each item, create a StockMovement(RESTOCK)
         and bump the variant's stock_count.
         """
-        po = self.get_object()
-        if po.status == PurchaseOrder.Status.RECEIVED:
-            return Response({'detail': 'Already received.'}, status=status.HTTP_400_BAD_REQUEST)
-        if po.status == PurchaseOrder.Status.CANCELLED:
-            return Response({'detail': 'Cannot receive a cancelled PO.'}, status=status.HTTP_400_BAD_REQUEST)
+        shop = self.get_shop()
+        self.get_object()
+        with transaction.atomic():
+            po = PurchaseOrder.objects.select_for_update().get(pk=pk, shop=shop)
+            if po.status == PurchaseOrder.Status.RECEIVED:
+                return Response({'detail': 'Already received.'}, status=status.HTTP_400_BAD_REQUEST)
+            if po.status == PurchaseOrder.Status.CANCELLED:
+                return Response({'detail': 'Cannot receive a cancelled PO.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        for item in po.items.select_related('variant__product').all():
-            qty_to_receive = item.quantity_ordered - item.quantity_received
-            if qty_to_receive <= 0:
-                continue
-            variant = item.variant
-            variant.stock_count += qty_to_receive
-            variant.save(update_fields=['stock_count'])
-            item.quantity_received = item.quantity_ordered
-            item.save(update_fields=['quantity_received'])
+            for item in po.items.select_related('variant__product').all():
+                qty_to_receive = item.quantity_ordered - item.quantity_received
+                if qty_to_receive <= 0:
+                    continue
+                variant = item.variant
+                ProductVariant.objects.filter(pk=variant.pk).update(
+                    stock_count=F('stock_count') + qty_to_receive
+                )
+                variant.refresh_from_db(fields=['stock_count'])
+                item.quantity_received = item.quantity_ordered
+                item.save(update_fields=['quantity_received'])
 
-            StockMovement.objects.create(
-                variant=variant,
-                change_qty=qty_to_receive,
-                reason=StockMovement.Reason.RESTOCK,
-                reference=po.po_number or str(po.id),
-                performed_by=request.user,
-            )
-            variant.product.recalculate_stock()
+                StockMovement.objects.create(
+                    variant=variant,
+                    change_qty=qty_to_receive,
+                    reason=StockMovement.Reason.RESTOCK,
+                    reference=po.po_number or str(po.id),
+                    performed_by=request.user,
+                )
+                variant.product.recalculate_stock()
 
-        po.status = PurchaseOrder.Status.RECEIVED
-        po.received_at = timezone.now()
-        po.save(update_fields=['status', 'received_at'])
+            po.status = PurchaseOrder.Status.RECEIVED
+            po.received_at = timezone.now()
+            po.save(update_fields=['status', 'received_at'])
 
         return Response(PurchaseOrderDetailSerializer(po).data)
 
@@ -331,64 +355,111 @@ class SalesOrderViewSet(ShopScopedMixin, viewsets.ModelViewSet):
             pass
         return ctx
 
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        order = serializer.save()
+        data = SalesOrderDetailSerializer(order, context=self.get_serializer_context()).data
+        return Response(data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=['post'], url_path='complete')
     def complete(self, request, pk=None):
         """
-        1. Mark order COMPLETED
-        2. Deduct stock for each line item (StockMovement SALE)
-        3. Generate Invoice
+        Atomically:
+        1. Lock the order and the variants being sold
+        2. Reject the sale if any line exceeds available stock
+        3. Deduct stock (StockMovement SALE)
+        4. Mark the order COMPLETED and generate the Invoice
+        Any failure rolls everything back.
         """
-        order = self.get_object()
-        if order.status == SalesOrder.Status.COMPLETED:
-            return Response({'detail': 'Already completed.'}, status=status.HTTP_400_BAD_REQUEST)
-        if order.status == SalesOrder.Status.CANCELLED:
-            return Response({'detail': 'Cannot complete a cancelled order.'}, status=status.HTTP_400_BAD_REQUEST)
+        shop = self.get_shop()
+        self.get_object()  # 404 if the order is not in this shop
 
-        # Deduct stock
-        for item in order.items.select_related('variant__product').all():
-            variant = item.variant
-            variant.stock_count = max(0, variant.stock_count - item.quantity)
-            variant.save(update_fields=['stock_count'])
-            StockMovement.objects.create(
-                variant=variant,
-                change_qty=-item.quantity,
-                reason=StockMovement.Reason.SALE,
-                reference=order.order_number or str(order.id),
-                performed_by=request.user,
-            )
-            variant.product.recalculate_stock()
+        with transaction.atomic():
+            order = SalesOrder.objects.select_for_update().get(pk=pk, shop=shop)
 
-        order.status = SalesOrder.Status.COMPLETED
-        order.completed_at = timezone.now()
-        order.save(update_fields=['status', 'completed_at'])
+            if order.status == SalesOrder.Status.COMPLETED:
+                return Response({'detail': 'Already completed.'}, status=status.HTTP_400_BAD_REQUEST)
+            if order.status == SalesOrder.Status.CANCELLED:
+                return Response({'detail': 'Cannot complete a cancelled order.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Generate Invoice if not already exists
-        if not hasattr(order, 'invoice'):
-            import uuid as _uuid
-            Invoice.objects.create(
-                sales_order=order,
-                invoice_number=f"INV-{str(order.id)[:8].upper()}",
-                status=Invoice.Status.PAID if order.amount_paid >= order.grand_total else Invoice.Status.ISSUED,
-                issued_at=timezone.now(),
-                subtotal_snapshot=order.subtotal,
-                tax_snapshot=order.tax_total,
-                grand_total_snapshot=order.grand_total,
-                amount_paid=order.amount_paid,
-                balance_due=max(order.grand_total - order.amount_paid, 0),
-            )
+            needed = {}
+            for item in order.items.all():
+                needed[item.variant_id] = needed.get(item.variant_id, 0) + item.quantity
+
+            # Lock variants in a fixed order to avoid deadlocks.
+            variants = {
+                v.id: v
+                for v in ProductVariant.objects.select_for_update(of=('self',))
+                .select_related('product')
+                .filter(id__in=needed.keys())
+                .order_by('id')
+            }
+
+            shortages = [
+                {
+                    'variant': str(vid),
+                    'product': variants[vid].product.name,
+                    'requested': qty,
+                    'available': variants[vid].stock_count,
+                }
+                for vid, qty in needed.items()
+                if variants[vid].stock_count < qty
+            ]
+            if shortages:
+                raise ValidationError({
+                    'detail': 'Insufficient stock for one or more items.',
+                    'items': shortages,
+                })
+
+            for vid, qty in needed.items():
+                variant = variants[vid]
+                variant.stock_count -= qty
+                variant.save(update_fields=['stock_count'])
+                StockMovement.objects.create(
+                    variant=variant,
+                    change_qty=-qty,
+                    reason=StockMovement.Reason.SALE,
+                    reference=order.order_number or str(order.id),
+                    performed_by=request.user,
+                )
+                variant.product.recalculate_stock()
+
+            order.status = SalesOrder.Status.COMPLETED
+            order.completed_at = timezone.now()
+            order.save(update_fields=['status', 'completed_at'])
+
+            if not hasattr(order, 'invoice'):
+                Invoice.objects.create(
+                    sales_order=order,
+                    invoice_number=next_number(
+                        shop, Invoice, 'invoice_number',
+                        shop.pk.hex[:4].upper(), shop_lookup='sales_order__shop',
+                    ),
+                    status=Invoice.Status.PAID if order.amount_paid >= order.grand_total else Invoice.Status.ISSUED,
+                    issued_at=timezone.now(),
+                    subtotal_snapshot=order.subtotal,
+                    tax_snapshot=order.tax_total,
+                    grand_total_snapshot=order.grand_total,
+                    amount_paid=order.amount_paid,
+                    balance_due=max(order.grand_total - order.amount_paid, 0),
+                )
 
         return Response(SalesOrderDetailSerializer(order).data)
 
     @action(detail=True, methods=['post'], url_path='cancel')
     def cancel(self, request, pk=None):
-        order = self.get_object()
-        if order.status in (SalesOrder.Status.COMPLETED, SalesOrder.Status.CANCELLED):
-            return Response(
-                {'detail': f'Cannot cancel an order with status: {order.status}'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        order.status = SalesOrder.Status.CANCELLED
-        order.save(update_fields=['status'])
+        shop = self.get_shop()
+        self.get_object()
+        with transaction.atomic():
+            order = SalesOrder.objects.select_for_update().get(pk=pk, shop=shop)
+            if order.status in (SalesOrder.Status.COMPLETED, SalesOrder.Status.CANCELLED):
+                return Response(
+                    {'detail': f'Cannot cancel an order with status: {order.status}'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            order.status = SalesOrder.Status.CANCELLED
+            order.save(update_fields=['status'])
         return Response({'detail': 'Order cancelled.'})
 
     @action(detail=False, methods=['get'], url_path='summary')
@@ -489,29 +560,33 @@ class ReturnViewSet(ShopScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='approve')
     def approve(self, request, pk=None):
-        ret = self.get_object()
-        if ret.status != Return.Status.REQUESTED:
-            return Response({'detail': 'Return is not in REQUESTED state.'}, status=status.HTTP_400_BAD_REQUEST)
+        self.get_object()
+        with transaction.atomic():
+            ret = Return.objects.select_for_update().get(pk=pk)
+            if ret.status != Return.Status.REQUESTED:
+                return Response({'detail': 'Return is not in REQUESTED state.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Restock items
-        for return_item in ret.items.select_related('sales_order_item__variant__product').all():
-            if return_item.restock:
-                variant = return_item.sales_order_item.variant
-                variant.stock_count += return_item.quantity
-                variant.save(update_fields=['stock_count'])
-                StockMovement.objects.create(
-                    variant=variant,
-                    change_qty=return_item.quantity,
-                    reason=StockMovement.Reason.RETURN,
-                    reference=str(ret.id),
-                    performed_by=request.user,
-                )
-                variant.product.recalculate_stock()
+            # Restock items
+            for return_item in ret.items.select_related('sales_order_item__variant__product').all():
+                if return_item.restock:
+                    variant = return_item.sales_order_item.variant
+                    ProductVariant.objects.filter(pk=variant.pk).update(
+                        stock_count=F('stock_count') + return_item.quantity
+                    )
+                    variant.refresh_from_db(fields=['stock_count'])
+                    StockMovement.objects.create(
+                        variant=variant,
+                        change_qty=return_item.quantity,
+                        reason=StockMovement.Reason.RETURN,
+                        reference=str(ret.id),
+                        performed_by=request.user,
+                    )
+                    variant.product.recalculate_stock()
 
-        ret.status = Return.Status.APPROVED
-        ret.resolved_by = request.user
-        ret.resolved_at = timezone.now()
-        ret.save(update_fields=['status', 'resolved_by', 'resolved_at'])
+            ret.status = Return.Status.APPROVED
+            ret.resolved_by = request.user
+            ret.resolved_at = timezone.now()
+            ret.save(update_fields=['status', 'resolved_by', 'resolved_at'])
         return Response(ReturnSerializer(ret).data)
 
 

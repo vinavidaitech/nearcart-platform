@@ -1,6 +1,7 @@
 import uuid
-from django.contrib.gis.db import models as gis_models
-from django.contrib.postgres.indexes import GistIndex
+
+# from django.contrib.gis.db import models as gis_models
+# from django.contrib.postgres.indexes import GistIndex
 from django.db import models
 from django.utils.text import slugify
 from apps.accounts.models import CustomUser
@@ -22,7 +23,7 @@ class ShopCategory(models.Model):
         return self.name
 
 
-class Shop(gis_models.Model):
+class Shop(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending Review"
         ACTIVE = "active", "Active"
@@ -48,7 +49,10 @@ class Shop(gis_models.Model):
     city = models.CharField(max_length=100, db_index=True)
 
     # 🌍 Geo field (PostGIS)
-    location = gis_models.PointField(srid=4326)
+    # location = gis_models.PointField(srid=4326)
+
+    latitude = models.FloatField()
+    longitude = models.FloatField()
 
     google_place_id = models.CharField(
         max_length=300, null=True, blank=True, db_index=True
@@ -81,7 +85,7 @@ class Shop(gis_models.Model):
     class Meta:
         db_table = "shops_shop"
         indexes = [
-            GistIndex(fields=["location"]),  # 🚀 critical for geo queries
+            models.Index(fields=["latitude", "longitude"]),
         ]
 
     def save(self, *args, **kwargs):
@@ -102,13 +106,13 @@ class Shop(gis_models.Model):
         return self.name
 
     # ✅ Helper properties for frontend
-    @property
-    def latitude(self):
-        return self.location.y
-
-    @property
-    def longitude(self):
-        return self.location.x
+    # @property
+    # def latitude(self):
+    #     return self.location.y
+    #
+    # @property
+    # def longitude(self):
+    #     return self.location.x
 
 
 class ShopImage(models.Model):

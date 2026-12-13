@@ -4,11 +4,6 @@ import environ
 from django.urls import reverse_lazy
 from django.utils.translation import gettext_lazy as _
 
-
-GDAL_LIBRARY_PATH = "/usr/lib/x86_64-linux-gnu/libgdal.so"
-GEOS_LIBRARY_PATH = "/usr/lib/x86_64-linux-gnu/libgeos_c.so"
-
-
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 #           base.py → settings/ → config/ → vinavidai-backend/ ✓
 
@@ -76,11 +71,10 @@ TEMPLATES = [
 ]
 
 
-
 DATABASES = {"default": env.db("DATABASE_URL")}
 
 # ✅ FORCE PostGIS engine
-DATABASES["default"]["ENGINE"] = "django.contrib.gis.db.backends.postgis"
+DATABASES["default"]["ENGINE"] = "django.db.backends.postgresql"
 
 # CACHES = {
 #     "default": {
@@ -105,7 +99,6 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
-
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticatedOrReadOnly",
@@ -149,11 +142,15 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Vite dev server origin
-CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=["http://localhost:5173"])
-CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=["http://localhost:5173"])
+CORS_ALLOWED_ORIGINS = env.list(
+    "CORS_ALLOWED_ORIGINS", default=["http://localhost:5173"]
+)
+CSRF_TRUSTED_ORIGINS = env.list(
+    "CSRF_TRUSTED_ORIGINS", default=["http://localhost:5173"]
+)
 
 REFRESH_COOKIE_NAME = "refresh_token"
-REFRESH_COOKIE_SECURE = not DEBUG   # True in production (HTTPS only)
+REFRESH_COOKIE_SECURE = not DEBUG  # True in production (HTTPS only)
 REFRESH_COOKIE_SAMESITE = "Lax"
 
 
@@ -373,13 +370,12 @@ UNFOLD = {
 
 
 # email configuration
-EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
-EMAIL_HOST = 'smtp.gmail.com'
+EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+EMAIL_HOST = "smtp.gmail.com"
 EMAIL_PORT = 587
 EMAIL_USE_TLS = True
-EMAIL_HOST_USER = 'your_email@gmail.com'
-EMAIL_HOST_PASSWORD = 'your_app_password_here'
-
+EMAIL_HOST_USER = "your_email@gmail.com"
+EMAIL_HOST_PASSWORD = "your_app_password_here"
 
 
 MEDIA_URL = "/media/"

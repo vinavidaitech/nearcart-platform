@@ -101,7 +101,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
 
     def get_performed_by_name(self, obj):
-        return obj.performed_by.get_full_name() if obj.performed_by else None
+        return obj.performed_by.full_name if obj.performed_by else None
 
     def get_variant_display(self, obj):
         return str(obj.variant)

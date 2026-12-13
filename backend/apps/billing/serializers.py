@@ -1,5 +1,7 @@
 from decimal import Decimal
+from django.db import transaction
 from rest_framework import serializers
+from .numbering import next_number
 from .models import (
     Supplier, Customer, TaxRate, Discount,
     PurchaseOrder, PurchaseOrderItem,
@@ -130,7 +132,7 @@ class PurchaseOrderDetailSerializer(serializers.ModelSerializer):
         ]
 
     def get_created_by_name(self, obj):
-        return obj.created_by.get_full_name() if obj.created_by else None
+        return obj.created_by.full_name if obj.created_by else None
 
 
 class PurchaseOrderWriteSerializer(serializers.ModelSerializer):
@@ -147,12 +149,16 @@ class PurchaseOrderWriteSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
         shop = self.context['shop']
-        po = PurchaseOrder.objects.create(
-            shop=shop, created_by=self.context['request'].user, **validated_data
-        )
-        for item in items_data:
-            PurchaseOrderItem.objects.create(purchase_order=po, **item)
-        po.recalculate_totals()
+        with transaction.atomic():
+            po = PurchaseOrder.objects.create(
+                shop=shop,
+                created_by=self.context['request'].user,
+                po_number=next_number(shop, PurchaseOrder, 'po_number', 'PO'),
+                **validated_data,
+            )
+            for item in items_data:
+                PurchaseOrderItem.objects.create(purchase_order=po, **item)
+            po.recalculate_totals()
         return po
 
     def update(self, instance, validated_data):
@@ -217,11 +223,14 @@ class SalesOrderDetailSerializer(serializers.ModelSerializer):
     customer = CustomerSerializer(read_only=True)
     served_by_name = serializers.SerializerMethodField()
     discount_code = serializers.CharField(source='discount.code', read_only=True, default=None)
+    invoice_number = serializers.CharField(
+        source='invoice.invoice_number', read_only=True, default=None
+    )
 
     class Meta:
         model = SalesOrder
         fields = [
-            'id', 'order_number', 'status', 'channel',
+            'id', 'order_number', 'invoice_number', 'status', 'channel',
             'customer', 'served_by', 'served_by_name',
             'subtotal', 'discount', 'discount_code', 'discount_amount',
             'tax_total', 'grand_total', 'amount_paid', 'change_due',
@@ -234,7 +243,7 @@ class SalesOrderDetailSerializer(serializers.ModelSerializer):
         ]
 
     def get_served_by_name(self, obj):
-        return obj.served_by.get_full_name() if obj.served_by else None
+        return obj.served_by.full_name if obj.served_by else None
 
 
 class SalesOrderWriteSerializer(serializers.ModelSerializer):
@@ -249,15 +258,50 @@ class SalesOrderWriteSerializer(serializers.ModelSerializer):
             'items',
         ]
 
+    def _check_items(self, items_data, shop):
+        """Reject items from another shop, inactive variants and over-selling."""
+        variants, requested = {}, {}
+        for item in items_data:
+            variant = item['variant']
+            if item['quantity'] < 1:
+                raise serializers.ValidationError({'items': 'Quantity must be at least 1.'})
+            variants[variant.id] = variant
+            requested[variant.id] = requested.get(variant.id, 0) + item['quantity']
+
+        problems = []
+        for vid, variant in variants.items():
+            if variant.product.shop_id != shop.id:
+                raise serializers.ValidationError(
+                    {'items': 'One or more items do not belong to this shop.'}
+                )
+            if not variant.is_active:
+                problems.append({
+                    'variant': str(vid), 'product': variant.product.name,
+                    'detail': 'Item is inactive.',
+                })
+            elif variant.stock_count < requested[vid]:
+                problems.append({
+                    'variant': str(vid), 'product': variant.product.name,
+                    'requested': requested[vid], 'available': variant.stock_count,
+                    'detail': 'Insufficient stock.',
+                })
+        if problems:
+            raise serializers.ValidationError({'items': problems})
+
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
         shop = self.context['shop']
-        order = SalesOrder.objects.create(
-            shop=shop, served_by=self.context['request'].user, **validated_data
-        )
-        for item in items_data:
-            SalesOrderItem.objects.create(sales_order=order, **item)
-        order.recalculate_totals()
+        self._check_items(items_data, shop)
+        with transaction.atomic():
+            order = SalesOrder.objects.create(
+                shop=shop,
+                served_by=self.context['request'].user,
+                order_number=next_number(shop, SalesOrder, 'order_number', 'SO'),
+                **validated_data,
+            )
+            for item in items_data:
+                SalesOrderItem.objects.create(sales_order=order, **item)
+            order.recalculate_totals()
         return order
 
     def update(self, instance, validated_data):

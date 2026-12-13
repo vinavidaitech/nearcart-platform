@@ -1,5 +1,3 @@
-from django.contrib.gis.geos import Point
-from django.contrib.gis.measure import Distance as D
 from rest_framework import generics, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -21,11 +19,10 @@ class MyShopsView(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        return (
-            self.request.user.owned_shops
-            .select_related("primary_category")
-            .prefetch_related("images")
-        )
+        return self.request.user.owned_shops.select_related(
+            "primary_category"
+        ).prefetch_related("images")
+
 
 class ShopListCreateView(generics.ListCreateAPIView):
     queryset = Shop.objects.select_related("primary_category").prefetch_related(
@@ -64,13 +61,14 @@ class NearbyShopsView(APIView):
             return Response({"error": "lat and lng are required"}, status=400)
 
         user_location = Point(float(lng), float(lat), srid=4326)
-        shops = (
-            Shop.objects.filter(
-                location__distance_lte=(user_location, D(km=radius_km)),
-                status=Shop.Status.ACTIVE,
-            )
-            .select_related("primary_category")
-            .prefetch_related("images")
-        )
+        shops = Shop.objects.filter(status=Shop.Status.ACTIVE)
+        # shops = (
+        #     Shop.objects.filter(
+        #         location__distance_lte=(user_location, D(km=radius_km)),
+        #         status=Shop.Status.ACTIVE,
+        #     )
+        #     .select_related("primary_category")
+        #     .prefetch_related("images")
+        # )
         serializer = ShopSerializer(shops, many=True)
         return Response(serializer.data)

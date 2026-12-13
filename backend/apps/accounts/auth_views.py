@@ -19,7 +19,6 @@ from .serializers import RegisterRequestSerializer, VerifyOTPSerializer
 from .models import CustomUser
 
 
-
 def _set_refresh_cookie(response, refresh_token):
     response.set_cookie(
         key=settings.REFRESH_COOKIE_NAME,
@@ -32,6 +31,10 @@ def _set_refresh_cookie(response, refresh_token):
     )
 
 
+def _wants_body_refresh(request):
+    return request.headers.get("X-Client-Type") == "mobile"
+
+
 class LoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -40,12 +43,26 @@ class LoginView(APIView):
         password = request.data.get("password")
         user = authenticate(request, email=email, password=password)
         if user is None:
-            return Response({"detail": "Invalid credentials"}, status=status.HTTP_401_UNAUTHORIZED)
+            return Response(
+                {"detail": "Invalid credentials"}, status=status.HTTP_401_UNAUTHORIZED
+            )
 
         refresh = RefreshToken.for_user(user)
         access = refresh.access_token
 
-        response = Response({
+        response = Response(
+            {
+                "access": str(access),
+                "user": {
+                    "id": str(user.id),
+                    "email": user.email,
+                    "full_name": user.full_name,
+                    "role": user.role,
+                },
+            }
+        )
+
+        payload = {
             "access": str(access),
             "user": {
                 "id": str(user.id),
@@ -53,7 +70,12 @@ class LoginView(APIView):
                 "full_name": user.full_name,
                 "role": user.role,
             },
-        })
+        }
+        if _wants_body_refresh(request):
+            payload["refresh"] = str(refresh)
+        response = Response(
+            payload
+        )  # in RegisterView use: Response(payload, status=status.HTTP_201_CREATED)
         _set_refresh_cookie(response, refresh)
         return response
 
@@ -81,21 +103,43 @@ class RegisterView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+        payload = {
+            "access": str(access),
+            "user": {
+                "id": str(user.id),
+                "email": user.email,
+                "full_name": user.full_name,
+                "role": user.role,
+            },
+        }
+        if _wants_body_refresh(request):
+            payload["refresh"] = str(refresh)
+        response = Response(
+            payload
+        )  # in RegisterView use: Response(payload, status=status.HTTP_201_CREATED)
         _set_refresh_cookie(response, refresh)
         return response
 
 
 class RefreshView(APIView):
     permission_classes = [AllowAny]
+
     def post(self, request):
         raw_token = request.COOKIES.get(settings.REFRESH_COOKIE_NAME)
+        if not raw_token and _wants_body_refresh(request):
+            raw_token = request.data.get("refresh")
         if not raw_token:
-            return Response({"detail": "No refresh token"}, status=status.HTTP_401_UNAUTHORIZED)
+            return Response(
+                {"detail": "No refresh token"}, status=status.HTTP_401_UNAUTHORIZED
+            )
         try:
             refresh = RefreshToken(raw_token)
             access = refresh.access_token
         except TokenError:
-            return Response({"detail": "Invalid or expired refresh token"}, status=status.HTTP_401_UNAUTHORIZED)
+            return Response(
+                {"detail": "Invalid or expired refresh token"},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
         return Response({"access": str(access)})
 
 
@@ -104,6 +148,8 @@ class LogoutView(APIView):
 
     def post(self, request):
         raw_token = request.COOKIES.get(settings.REFRESH_COOKIE_NAME)
+        if not raw_token and _wants_body_refresh(request):
+            raw_token = request.data.get("refresh")
         if raw_token:
             try:
                 RefreshToken(raw_token).blacklist()
@@ -117,25 +163,29 @@ class LogoutView(APIView):
 class MeView(APIView):
     def get(self, request):
         u = request.user
-        return Response({
-            "id": str(u.id),
-            "email": u.email,
-            "full_name": u.full_name,
-            "role": u.role,
-            "is_verified": u.is_verified,
-        })
-
+        return Response(
+            {
+                "id": str(u.id),
+                "email": u.email,
+                "full_name": u.full_name,
+                "role": u.role,
+                "is_verified": u.is_verified,
+            }
+        )
 
 
 OTP_TTL_SECONDS = 10 * 60
 MAX_OTP_ATTEMPTS = 5
 
+
 def _otp_cache_key(email):
     return f"register_otp:{email.lower().strip()}"
+
 
 class OTPRequestThrottle(AnonRateThrottle):
     scope = "otp_request"
     rate = "3/min"
+
 
 class RequestRegisterOTPView(APIView):
     permission_classes = [AllowAny]
@@ -148,12 +198,16 @@ class RequestRegisterOTPView(APIView):
         email = data["email"].lower().strip()
 
         code = f"{random.randint(0, 999999):06d}"
-        cache.set(_otp_cache_key(email), {
-            "full_name": data["full_name"],
-            "password_hash": make_password(data["password"]),
-            "otp_hash": make_password(code),
-            "attempts": 0,
-        }, timeout=OTP_TTL_SECONDS)
+        cache.set(
+            _otp_cache_key(email),
+            {
+                "full_name": data["full_name"],
+                "password_hash": make_password(data["password"]),
+                "otp_hash": make_password(code),
+                "attempts": 0,
+            },
+            timeout=OTP_TTL_SECONDS,
+        )
 
         send_mail(
             subject="Your NearCart verification code",
@@ -176,11 +230,18 @@ class VerifyRegisterOTPView(APIView):
         key = _otp_cache_key(email)
         pending = cache.get(key)
         if not pending:
-            return Response({"detail": "No pending verification, or it expired. Please request a new OTP."}, status=400)
+            return Response(
+                {
+                    "detail": "No pending verification, or it expired. Please request a new OTP."
+                },
+                status=400,
+            )
 
         if pending["attempts"] >= MAX_OTP_ATTEMPTS:
             cache.delete(key)
-            return Response({"detail": "Too many attempts. Please request a new OTP."}, status=400)
+            return Response(
+                {"detail": "Too many attempts. Please request a new OTP."}, status=400
+            )
 
         if not check_password(code, pending["otp_hash"]):
             pending["attempts"] += 1
@@ -189,7 +250,9 @@ class VerifyRegisterOTPView(APIView):
 
         if CustomUser.objects.filter(email=email).exists():
             cache.delete(key)
-            return Response({"detail": "An account with this email already exists."}, status=400)
+            return Response(
+                {"detail": "An account with this email already exists."}, status=400
+            )
 
         user = CustomUser(
             email=email,
@@ -203,14 +266,17 @@ class VerifyRegisterOTPView(APIView):
 
         refresh = RefreshToken.for_user(user)
         access = refresh.access_token
-        response = Response({
-            "access": str(access),
-            "user": {
-                "id": str(user.id),
-                "email": user.email,
-                "full_name": user.full_name,
-                "role": user.role,
+        response = Response(
+            {
+                "access": str(access),
+                "user": {
+                    "id": str(user.id),
+                    "email": user.email,
+                    "full_name": user.full_name,
+                    "role": user.role,
+                },
             },
-        }, status=201)
+            status=201,
+        )
         _set_refresh_cookie(response, refresh)
         return response

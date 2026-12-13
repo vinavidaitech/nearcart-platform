@@ -2,7 +2,6 @@ from apps.shops.models import Shop, ShopCategory, ShopImage
 from django.contrib import admin
 from unfold.decorators import action, display
 
-
 # Register your models here.
 # admin.site.register(ShopCategory)
 # admin.site.register(Shop)
@@ -47,7 +46,7 @@ class ShopAdmin(ModelAdmin):
                 "fields": (
                     "address_line",
                     "city",
-                    "location",
+                    # "location",
                     "latitude",
                     "longitude",
                     "google_place_id",
