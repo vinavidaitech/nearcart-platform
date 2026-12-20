@@ -1,4 +1,4 @@
-"""Settings used by pytest. Needs a PostGIS database (see DATABASE_URL)."""
+"""Settings used by pytest. Needs a PostgreSQL database (see DATABASE_URL)."""
 import os
 import tempfile
 
@@ -6,7 +6,7 @@ os.environ.setdefault("DJANGO_SECRET_KEY", "test-only-secret-key")
 os.environ.setdefault("ALLOWED_HOSTS", "*")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 os.environ.setdefault(
-    "DATABASE_URL", "postgis://vinavidai:yourpassword@localhost:5432/vinavidai"
+    "DATABASE_URL", "postgres://vinavidai:yourpassword@localhost:5432/vinavidai"
 )
 
 from .base import *  # noqa: E402,F401,F403

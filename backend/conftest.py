@@ -2,7 +2,6 @@
 from decimal import Decimal
 
 import pytest
-from django.contrib.gis.geos import Point
 from rest_framework.test import APIClient
 
 from apps.accounts.models import CustomUser
@@ -47,7 +46,8 @@ def _make_shop(owner, category, name):
         name=name,
         address_line="1 Main Road",
         city="Madurai",
-        location=Point(78.1198, 9.9252, srid=4326),
+        latitude=Decimal("9.9252"),
+        longitude=Decimal("78.1198"),
         status=Shop.Status.ACTIVE,
     )
 

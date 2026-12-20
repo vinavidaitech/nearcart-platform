@@ -13,7 +13,8 @@ from .serializers import (
     LocationNodeSerializer, ProductCategorySerializer, BrandSerializer,
     ProductListSerializer, ProductDetailSerializer, ProductWriteSerializer,
     ProductVariantSerializer, ProductVariantWriteSerializer,
-    ProductImageSerializer, StockMovementSerializer, StockAdjustSerializer,
+    ProductImageSerializer, ProductImageUploadSerializer,
+    StockMovementSerializer, StockAdjustSerializer,
     AttributeSchemaSerializer,
 )
 

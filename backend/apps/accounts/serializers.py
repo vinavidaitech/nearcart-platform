@@ -1,6 +1,6 @@
 from rest_framework import serializers
-# from django.contrib.gis.geos import Point
 from .models import CustomUser
+# from .models import CustomUser
 
 
 # apps/accounts/serializers.py

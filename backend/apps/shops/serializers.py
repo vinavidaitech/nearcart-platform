@@ -25,6 +25,8 @@ class ShopSerializer(serializers.ModelSerializer):
     longitude = serializers.FloatField(read_only=True)
     lat = serializers.FloatField(write_only=True, required=False)
     lng = serializers.FloatField(write_only=True, required=False)
+    distance_km = serializers.SerializerMethodField()
+    distance_km = serializers.SerializerMethodField()
 
     class Meta:
         model = Shop
@@ -67,6 +69,14 @@ class ShopSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def get_distance_km(self, obj):
+        d = getattr(obj, "distance_km", None)  # set by the nearby search
+        return round(d, 2) if d is not None else None
+
+    def get_distance_km(self, obj):
+        d = getattr(obj, "distance_km", None)  # set by the nearby search
+        return round(d, 2) if d is not None else None
 
     def validate(self, attrs):
         lat = attrs.pop("lat", None)

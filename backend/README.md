@@ -11,7 +11,7 @@ Django REST API powering NearCart: multi-shop inventory, POS billing, purchasing
 - `StaffMembership` model for per-shop staff permissions
 
 **Shops**
-- Shops with PostGIS `location`, categories, images, opening hours (JSON), status/verification, floor-plan URL
+- Shops with latitude/longitude, categories, images, opening hours (JSON), status/verification, floor-plan URL
 - `GET /api/shops/nearby/?lat=&lng=&radius=` radius search (km) over active shops
 - Owners list their shops via `/api/shops/mine/`; slug-based detail with owner-only edits
 
@@ -43,7 +43,7 @@ Django REST API powering NearCart: multi-shop inventory, POS billing, purchasing
 | Language | Python 3.14 |
 | Framework | Django 6, Django REST Framework |
 | Auth | djangorestframework-simplejwt |
-| Database | PostgreSQL 16 + PostGIS (GeoDjango) |
+| Database | PostgreSQL 16 |
 | Cache / broker | Redis 7 (django-redis, Celery) |
 | Storage | Local disk (dev), S3-compatible via django-storages + boto3 (prod, e.g. Cloudflare R2) |
 | Admin UI | django-unfold |
@@ -107,7 +107,7 @@ docker compose exec backend uv run ruff check .
 | `DJANGO_SECRET_KEY` | Secret key |
 | `DEBUG` | `True` / `False` |
 | `ALLOWED_HOSTS` | Comma-separated hosts |
-| `DATABASE_URL` | Must use the `postgis://` scheme |
+| `DATABASE_URL` | Use the `postgres://` scheme |
 | `REDIS_URL` | Redis connection URL |
 | `CORS_ALLOWED_ORIGINS` | Allowed web origins (default `http://localhost:5173`) |
 | `CSRF_TRUSTED_ORIGINS` | Trusted origins |
@@ -122,4 +122,3 @@ Never commit `.env`.
 - Email settings in `base.py` contain placeholders; move to env vars and define `DEFAULT_FROM_EMAIL`.
 - Production S3/R2 storage needs `AWS_*` settings; they are not read yet.
 - Implement search, analytics, notification endpoints, bulk import API, and Celery tasks.
-- Hard-coded GDAL/GEOS paths in `base.py` are Linux specific.

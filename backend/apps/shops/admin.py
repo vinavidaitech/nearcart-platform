@@ -31,7 +31,7 @@ class ShopAdmin(ModelAdmin):
     ]
     list_filter = ["status", "is_verified", "primary_category", "city"]
     search_fields = ["name", "slug", "city", "owner__email", "owner__full_name"]
-    readonly_fields = ["slug", "created_at", "updated_at", "latitude", "longitude"]
+    readonly_fields = ["slug", "created_at", "updated_at"]
     inlines = [ShopImageInline]
     ordering = ["-created_at"]
 

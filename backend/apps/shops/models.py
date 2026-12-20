@@ -1,8 +1,7 @@
 import uuid
-
-# from django.contrib.gis.db import models as gis_models
-# from django.contrib.postgres.indexes import GistIndex
 from django.db import models
+
+# # from django.db import models
 from django.utils.text import slugify
 from apps.accounts.models import CustomUser
 
